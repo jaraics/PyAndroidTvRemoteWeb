@@ -64,18 +64,19 @@ class AndroidTVController:
         except InvalidAuth:
             self.remote = remote
             self.host = host
-            self.last_message = "Pairing required. Start pairing and enter the code from your TV."
+            self.last_message = "Párosítás szükséges. Indítsd el a párosítást és írd be a TV-n megjelenő kódot."
             return OperationResult(ok=False, message=self.last_message)
         except (CannotConnect, ConnectionClosed, TimeoutError) as exc:
             self.remote = None
             self.host = None
-            self.last_message = f"Connection failed: {exc}"
+            self.last_message = f"Kapcsolódás sikertelen: {exc}"
             return OperationResult(ok=False, message=self.last_message)
+        
 
         remote.keep_reconnecting()
         self.remote = remote
         self.host = host
-        self.last_message = "Connected"
+        self.last_message = "Kapcsolódva"
         return OperationResult(ok=True, message=self.last_message)
 
     def connect(self, host: str) -> OperationResult:
@@ -83,15 +84,15 @@ class AndroidTVController:
 
     async def _async_start_pairing(self) -> OperationResult:
         if not self.remote:
-            return OperationResult(ok=False, message="Connect first to start pairing")
+            return OperationResult(ok=False, message="Csatlakozz először a párosításhoz")
 
         try:
             await self.remote.async_start_pairing()
         except (CannotConnect, ConnectionClosed, TimeoutError) as exc:
-            self.last_message = f"Could not start pairing: {exc}"
+            self.last_message = f"Párosítás indítása sikertelen: {exc}"
             return OperationResult(ok=False, message=self.last_message)
 
-        self.last_message = "Pairing started. Enter the pairing code shown on the TV."
+        self.last_message = "Párosítás elindítva. Írd be a TV-n megjelenő párosítási kódot."
         return OperationResult(ok=True, message=self.last_message)
 
     def start_pairing(self) -> OperationResult:
@@ -99,17 +100,17 @@ class AndroidTVController:
 
     async def _async_finish_pairing(self, pairing_code: str) -> OperationResult:
         if not self.remote:
-            return OperationResult(ok=False, message="Connect first to finish pairing")
+            return OperationResult(ok=False, message="Csatlakozz először a párosítás befejezéséhez")
 
         try:
             await self.remote.async_finish_pairing(pairing_code)
             await self.remote.async_connect()
         except (InvalidAuth, CannotConnect, ConnectionClosed, TimeoutError) as exc:
-            self.last_message = f"Pairing failed: {exc}"
+            self.last_message = f"Párosítás sikertelen: {exc}"
             return OperationResult(ok=False, message=self.last_message)
 
         self.remote.keep_reconnecting()
-        self.last_message = "Pairing successful and connected"
+        self.last_message = "Párosítás sikeres és csatlakozva"
         return OperationResult(ok=True, message=self.last_message)
 
     def finish_pairing(self, pairing_code: str) -> OperationResult:
@@ -117,33 +118,33 @@ class AndroidTVController:
 
     def send_key(self, key_name: str) -> OperationResult:
         if not self.remote:
-            return OperationResult(ok=False, message="Not connected")
+            return OperationResult(ok=False, message="Nincs csatlakoztatva")
 
         try:
             self.remote.send_key_command(key_name)
         except (ConnectionClosed, ValueError) as exc:
-            self.last_message = f"Failed to send key: {exc}"
+            self.last_message = f"Billentyű küldése sikertelen: {exc}"
             return OperationResult(ok=False, message=self.last_message)
 
-        self.last_message = f"Sent {key_name}"
+        self.last_message = f"Elküldve: {key_name}"
         return OperationResult(ok=True, message=self.last_message)
 
     def discover(self, timeout: float = 3.0) -> list[dict[str, Any]]:
         try:
             from zeroconf import ServiceBrowser, ServiceStateChange, Zeroconf  # type: ignore[reportMissingImports]
         except ImportError:
-            self.last_message = "zeroconf is not installed. Run dependency sync first."
+            self.last_message = "zeroconf nincs telepítve. Futtasd a függőség szinkronizálást először."
             self.discovered_hosts = []
             return self.discovered_hosts
 
         service_type = "_androidtvremote2._tcp.local."
         discovered: dict[str, dict[str, Any]] = {}
-        zeroconf = Zeroconf()
+        zc = Zeroconf()
 
-        def on_service_state_change(zc: Any, type_: str, name: str, state_change: Any) -> None:
+        def on_service_state_change(zeroconf: Zeroconf,service_type: str,name: str,state_change: ServiceStateChange,) -> None:
             if state_change is not ServiceStateChange.Added:
                 return
-            info = zc.get_service_info(type_, name, timeout=1500)
+            info = zc.get_service_info(service_type, name, timeout=1500)
             if info is None:
                 return
             display_name = (info.server or name).rstrip(".")
@@ -154,12 +155,12 @@ class AndroidTVController:
                     "port": info.port,
                 }
 
-        browser = ServiceBrowser(zeroconf, service_type, handlers=[on_service_state_change])
+        browser = ServiceBrowser(zc, service_type, handlers=[on_service_state_change])
         try:
             time.sleep(timeout)
         finally:
             browser.cancel()
-            zeroconf.close()
+            zc.close()
 
         self.discovered_hosts = sorted(discovered.values(), key=lambda entry: str(entry["host"]))
         if self.discovered_hosts:
@@ -172,10 +173,13 @@ class AndroidTVController:
         is_connected = self.remote is not None
         is_on: bool | None = None
         current_app: str | None = None
+        app_shortcuts:dict[str,str] ={"com.mediatek.wwtv.tvcenter": "Tv/HDMI","com.google.android.youtube.tv": "YouTube", "com.netflix.ninja": "Netflix", "com.hulu.livingroomplus": "Hulu","com.google.android.tvlauncher":"Kezdőképernyő"}
 
         if self.remote:
             is_on = self.remote.is_on
             current_app = self.remote.current_app
+            if current_app in app_shortcuts:
+                current_app = app_shortcuts[current_app]
 
         return {
             "host": self.host,
@@ -190,6 +194,9 @@ class AndroidTVController:
 app = Flask(__name__)
 BASE_DIR = Path(__file__).resolve().parent
 controller = AndroidTVController(certfile=BASE_DIR / "cert.pem", keyfile=BASE_DIR / "key.pem")
+
+#try and connect to a known host on startup
+controller.connect("192.168.1.17")
 
 ALL_KEYS = [key.replace("KEYCODE_", "") for key in RemoteKeyCode.keys() if key != "KEYCODE_UNKNOWN"]
 
@@ -385,6 +392,17 @@ PAGE_TEMPLATE = """
             border: 1px solid #bbf7d0;
             border-radius: 12px;
             padding: 0.75rem;
+            transition: background 0.3s, border-color 0.3s;
+        }
+
+        .chip-red {
+            background: #fef2f2;
+            border-color: #fecaca;
+        }
+
+        .chip-yellow {
+            background: #fefce8;
+            border-color: #fde68a;
         }
 
         .label {
@@ -410,7 +428,8 @@ PAGE_TEMPLATE = """
         }
 
         .collapse-toggle {
-            min-width: 150px;
+            min-width: 2.5rem;
+            font-size: 1.1rem;
         }
 
         .collapsed {
@@ -457,41 +476,48 @@ PAGE_TEMPLATE = """
 <body>
     <div class="wrap">
         <section class="panel">
-            <h1>Android TV Web Remote</h1>
-            <p class="muted">Connect to your TV, pair if needed, monitor On/Off and current app, then use every available remote key.</p>
-            <div class="row">
-                <form class="row" action="{{ url_for('connect') }}" method="post">
-                    <input id="host-input" name="host" type="text" placeholder="TV IP address (example: 192.168.1.20)" value="{{ state.host or '' }}">
-                    <button class="btn-primary" type="submit">Connect</button>
-                </form>
-                <button id="scan-btn" type="button">Scan TVs</button>
-                <form action="{{ url_for('pair_start') }}" method="post">
-                    <button type="submit">Start Pairing</button>
-                </form>
-                <form class="row" action="{{ url_for('pair_finish') }}" method="post">
-                    <input name="pairing_code" type="text" placeholder="Pairing code">
-                    <button type="submit">Finish Pairing</button>
-                </form>
+            <div class="section-head">
+                <div>
+                    <h1>Android TV Web Remote</h1>
+                    <p class="muted" style="margin: 0.2rem 0 0;">Connect to your TV, pair if needed, then control it.</p>
+                </div>
+                <button id="conn-toggle" class="collapse-toggle" type="button" aria-expanded="false">&#9660;</button>
             </div>
-            <div id="scan-results"></div>
+            <div id="conn-panel" class="collapsed">
+                <div class="row">
+                    <form class="row" action="{{ url_for('connect') }}" method="post">
+                        <input id="host-input" name="host" type="text" placeholder="TV IP address (example: 192.168.1.20)" value="{{ state.host or '' }}">
+                        <button class="btn-primary" type="submit">Connect</button>
+                    </form>
+                    <button id="scan-btn" type="button">Scan TVs</button>
+                    <form action="{{ url_for('pair_start') }}" method="post">
+                        <button type="submit">Start Pairing</button>
+                    </form>
+                    <form class="row" action="{{ url_for('pair_finish') }}" method="post">
+                        <input name="pairing_code" type="text" placeholder="Pairing code">
+                        <button type="submit">Finish Pairing</button>
+                    </form>
+                </div>
+                <div id="scan-results"></div>
+            </div>
         </section>
 
         <section class="panel">
             <div class="status-grid">
-                <div class="chip">
-                    <div class="label">Connection</div>
+                <div id="connection-chip" class="chip{{ '' if state.connected else ' chip-red' }}">
+                    <div class="label">Kapcsolat</div>
                     <div id="connection-value" class="value">{{ 'Connected' if state.connected else 'Disconnected' }}</div>
                 </div>
-                <div class="chip">
-                    <div class="label">Power</div>
+                <div id="power-chip" class="chip{{ ' chip-yellow' if state.is_on is false else '' }}">
+                    <div class="label">Be/Ki</div>
                     <div id="power-value" class="value">{{ 'On' if state.is_on is true else ('Off' if state.is_on is false else 'Unknown') }}</div>
                 </div>
                 <div class="chip">
-                    <div class="label">Current App</div>
+                    <div class="label">Aktuális alkalmazás</div>
                     <div id="app-value" class="value">{{ state.current_app or 'Unknown' }}</div>
                 </div>
                 <div class="chip">
-                    <div class="label">Status Message</div>
+                    <div class="label">Állapotüzenet</div>
                     <div id="message-value" class="value">{{ state.message }}</div>
                 </div>
             </div>
@@ -499,7 +525,7 @@ PAGE_TEMPLATE = """
                 <button class="btn-primary" data-power="on">Power On</button>
                 <button class="btn-danger" data-power="off">Power Off</button>
                 <button data-power="toggle">Power Toggle</button>
-                <input id="filter" type="text" placeholder="Filter keys by name...">
+                <button id="tv-btn" data-key="TV" style="display: block;">Tv/HDMI</button>
             </div>
         </section>
 
@@ -509,7 +535,8 @@ PAGE_TEMPLATE = """
                     <h1 style="font-size: 1.1rem;">Remote Buttons</h1>
                     <p class="muted" style="margin: 0.2rem 0 0;">Expand to show the full Android TV key list.</p>
                 </div>
-                <button id="keys-toggle" class="collapse-toggle" type="button" aria-expanded="false">Show Buttons</button>
+                <input id="filter" type="text" placeholder="Filter keys by name...">
+                <button id="keys-toggle" class="collapse-toggle" type="button" aria-expanded="false">&#9660;</button>
             </div>
             <div id="keys-panel" class="collapsed">
                 <div id="keys-grid">
@@ -525,14 +552,19 @@ PAGE_TEMPLATE = """
         const keysGrid = document.getElementById("keys-grid");
         const keysPanel = document.getElementById("keys-panel");
         const keysToggle = document.getElementById("keys-toggle");
+        const connPanel = document.getElementById("conn-panel");
+        const connToggle = document.getElementById("conn-toggle");
         const filterInput = document.getElementById("filter");
         const hostInput = document.getElementById("host-input");
         const scanBtn = document.getElementById("scan-btn");
         const scanResultsEl = document.getElementById("scan-results");
         const connectionEl = document.getElementById("connection-value");
+        const connectionChip = document.getElementById("connection-chip");
         const powerEl = document.getElementById("power-value");
+        const powerChip = document.getElementById("power-chip");
         const appEl = document.getElementById("app-value");
         const messageEl = document.getElementById("message-value");
+        const tvBtn = document.getElementById("tv-btn");
 
         async function postJson(url, payload) {
             const response = await fetch(url, {
@@ -547,10 +579,20 @@ PAGE_TEMPLATE = """
             const button = event.target.closest("button[data-key]");
             if (!button) return;
 
-            const result = await postJson("/api/key", { key: button.dataset.key });
+            sendKeyCommand(button.dataset.key);
+        });
+
+        if (tvBtn) {
+            tvBtn.addEventListener("click", async () => {
+                sendKeyCommand("TV");
+            });
+        }
+
+        async function sendKeyCommand(key) {
+            const result = await postJson("/api/key", { key: key });
             messageEl.textContent = result.message || "Command sent";
             refreshState();
-        });
+            }
 
         document.querySelectorAll("button[data-power]").forEach((button) => {
             button.addEventListener("click", async () => {
@@ -560,10 +602,18 @@ PAGE_TEMPLATE = """
             });
         });
 
+
+
         keysToggle.addEventListener("click", () => {
             const collapsed = keysPanel.classList.toggle("collapsed");
-            keysToggle.textContent = collapsed ? "Show Buttons" : "Hide Buttons";
+            keysToggle.textContent = collapsed ? "\u25BC" : "\u25B2";
             keysToggle.setAttribute("aria-expanded", String(!collapsed));
+        });
+
+        connToggle.addEventListener("click", () => {
+            const collapsed = connPanel.classList.toggle("collapsed");
+            connToggle.textContent = collapsed ? "\u25BC" : "\u25B2";
+            connToggle.setAttribute("aria-expanded", String(!collapsed));
         });
 
         filterInput.addEventListener("input", () => {
@@ -608,9 +658,11 @@ PAGE_TEMPLATE = """
         async function refreshState() {
             const response = await fetch("/api/state");
             const state = await response.json();
-            connectionEl.textContent = state.connected ? "Connected" : "Disconnected";
-            powerEl.textContent = state.is_on === true ? "On" : (state.is_on === false ? "Off" : "Unknown");
-            appEl.textContent = state.current_app || "Unknown";
+            connectionEl.textContent = state.connected ? "Kapcsolódva" : "Nincs kapcsolat";
+            connectionChip.classList.toggle("chip-red", !state.connected);
+            powerEl.textContent = state.is_on === true ? "Be" : (state.is_on === false ? "Ki" : "Ismeretlen");
+            powerChip.classList.toggle("chip-yellow", state.is_on === false);
+            appEl.textContent = state.current_app || "Ismeretlen";
             messageEl.textContent = state.message || "";
         }
 
@@ -620,10 +672,18 @@ PAGE_TEMPLATE = """
 </body>
 </html>
 """
-
+async def send_initial_tv_command():
+     #wait for connection to establish and send initial TV command
+    while controller.remote is None:
+        await asyncio.sleep(1)
+    await asyncio.sleep(5)  # extra delay to ensure TV is ready to receive commands
+    if controller.remote:
+        controller.send_key("TV")
 
 def main() -> None:
+        controller._worker.run(send_initial_tv_command())
         app.run(host="0.0.0.0", port=5000, debug=False)
+        
 
 
 if __name__ == "__main__":
